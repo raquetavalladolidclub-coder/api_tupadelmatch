@@ -86,21 +86,33 @@ class AuthController
     {
         $data = $request->getParsedBody();
 
-        // Campos requeridos
-        $required = ['email', 'username', 'password'];
+        // Campos requeridos. El username es opcional: si el cliente (la app) no
+        // lo envía, se genera a partir del email.
+        $data = is_array($data) ? $data : [];
+        $required = ['email', 'password'];
         foreach ($required as $field) {
             if (empty($data[$field])) {
                 return $this->errorResponse($response, "El campo $field es requerido");
             }
         }
 
-        // Validaciones previas
-        if (User::where('username', $data['username'])->exists()) {
-            return $this->errorResponse($response, 'El username ya está registrado');
+        if (!filter_var(trim((string) $data['email']), FILTER_VALIDATE_EMAIL)) {
+            return $this->errorResponse($response, 'El email no es válido');
         }
 
         if (User::where('email', $data['email'])->exists()) {
             return $this->errorResponse($response, 'El email ya está registrado');
+        }
+
+        // Validaciones previas: username enviado o derivado del email
+        $usernameEnviado = trim((string) ($data['username'] ?? ''));
+        if ($usernameEnviado !== '') {
+            if (User::where('username', $usernameEnviado)->exists()) {
+                return $this->errorResponse($response, 'El username ya está registrado');
+            }
+            $data['username'] = $usernameEnviado;
+        } else {
+            $data['username'] = $this->generarUsernameDisponible((string) $data['email']);
         }
 
         try {
@@ -187,6 +199,29 @@ class AuthController
         } catch (\Exception $e) {
             return $this->errorResponse($response, 'Error al actualizar contraseña');
         }
+    }
+
+    /**
+     * Genera un username a partir del email (parte anterior a la @) y le añade
+     * un sufijo numérico si ya está ocupado. Se usa cuando el cliente no envía
+     * username, como la app Flutter.
+     */
+    private function generarUsernameDisponible(string $email): string
+    {
+        $base = strtolower((string) strstr($email, '@', true));
+        $base = trim((string) preg_replace('/[^a-z0-9._-]/', '', $base));
+        if ($base === '') {
+            $base = 'jugador';
+        }
+
+        $username = $base;
+        $sufijo = 1;
+        while (User::where('username', $username)->exists()) {
+            $sufijo++;
+            $username = $base . $sufijo;
+        }
+
+        return $username;
     }
 
     /**
