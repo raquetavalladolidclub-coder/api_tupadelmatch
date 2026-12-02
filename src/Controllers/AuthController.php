@@ -104,16 +104,13 @@ class AuthController
             return $this->errorResponse($response, 'El email ya está registrado');
         }
 
-        // Validaciones previas: username enviado o derivado del email
-        $usernameEnviado = trim((string) ($data['username'] ?? ''));
-        if ($usernameEnviado !== '') {
-            if (User::where('username', $usernameEnviado)->exists()) {
-                return $this->errorResponse($response, 'El username ya está registrado');
-            }
-            $data['username'] = $usernameEnviado;
-        } else {
-            $data['username'] = $this->generarUsernameDisponible((string) $data['email']);
-        }
+        // Username: la app no lo muestra al usuario, así que nunca se rechaza un
+        // registro por colisión. Si llega uno ocupado (o vacío) se completa con
+        // un sufijo numérico.
+        $usernameSolicitado = trim((string) ($data['username'] ?? ''));
+        $data['username'] = $this->generarUsernameDisponible(
+            $usernameSolicitado !== '' ? $usernameSolicitado : (string) $data['email']
+        );
 
         try {
             // Usar PasswordHelper para hash consistente
@@ -202,14 +199,22 @@ class AuthController
     }
 
     /**
-     * Genera un username a partir del email (parte anterior a la @) y le añade
-     * un sufijo numérico si ya está ocupado. Se usa cuando el cliente no envía
-     * username, como la app Flutter.
+     * Devuelve un username libre a partir de un email o de un username ya
+     * propuesto. Normaliza a minúsculas, quita caracteres no válidos y añade un
+     * sufijo numérico si ya está ocupado. La columna admite 50 caracteres.
      */
-    private function generarUsernameDisponible(string $email): string
+    private function generarUsernameDisponible(string $semilla): string
     {
-        $base = strtolower((string) strstr($email, '@', true));
+        $original = $semilla;
+
+        // Si es un email, nos quedamos con la parte anterior a la @
+        if (strpos($semilla, '@') !== false) {
+            $semilla = (string) strstr($semilla, '@', true);
+        }
+
+        $base = strtolower($semilla);
         $base = trim((string) preg_replace('/[^a-z0-9._-]/', '', $base));
+        $base = substr($base, 0, 40);
         if ($base === '') {
             $base = 'jugador';
         }
@@ -218,7 +223,12 @@ class AuthController
         $sufijo = 1;
         while (User::where('username', $username)->exists()) {
             $sufijo++;
-            $username = $base . $sufijo;
+            $sufijoTexto = (string) $sufijo;
+            $username = substr($base, 0, 50 - strlen($sufijoTexto)) . $sufijoTexto;
+        }
+
+        if ($username !== $base) {
+            error_log('Registro: username "' . $original . '" no disponible, se usa "' . $username . '"');
         }
 
         return $username;
