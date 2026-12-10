@@ -17,12 +17,13 @@ class LigaHeadPareja extends Model
     public $timestamps = true;
 
     protected $fillable = [
-        'liga_id', 'categoria', 'jugador1_id', 'jugador2_id', 'estado',
+        'liga_id', 'categoria', 'grupo', 'jugador1_id', 'jugador2_id', 'estado',
         'confirmada_por', 'confirmada_at',
     ];
 
     protected $casts = [
         'liga_id'     => 'integer',
+        'grupo'       => 'integer',
         'jugador1_id' => 'integer',
         'jugador2_id' => 'integer',
     ];

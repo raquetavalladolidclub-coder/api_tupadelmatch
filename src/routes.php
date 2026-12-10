@@ -44,6 +44,8 @@ return function (App $app) {
     $app->post('/liga-head/partidos/{id:[0-9]+}/validar', [LigaHeadController::class, 'validarResultado'])->add(new AuthMiddleware());
     $app->post('/liga-head/partidos/{id:[0-9]+}/confirmar', [LigaHeadController::class, 'confirmarResultado'])->add(new AuthMiddleware());
     $app->post('/liga-head/parejas/{id:[0-9]+}/estado', [LigaHeadController::class, 'cambiarEstadoPareja'])->add(new AuthMiddleware());
+    $app->post('/liga-head/{id:[0-9]+}/grupos', [LigaHeadController::class, 'crearGrupos'])->add(new AuthMiddleware());
+    $app->post('/liga-head/parejas/{id:[0-9]+}/grupo', [LigaHeadController::class, 'moverParejaGrupo'])->add(new AuthMiddleware());
 
     // Ayuda y soporte
     $app->get('/soporte', [SupportController::class, 'info']);

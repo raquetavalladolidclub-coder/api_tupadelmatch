@@ -19,7 +19,7 @@ class LigaHead extends Model
     protected $fillable = [
         'nombre', 'genero', 'categoria', 'precio', 'plazas_max', 'plazas_min',
         'inscripcion_desde', 'inscripcion_hasta', 'fecha_inicio', 'ida_vuelta',
-        'jornadas', 'reglamento', 'estado', 'creado_por',
+        'jornadas', 'reglamento', 'reglamento_pdf', 'imagen', 'estado', 'creado_por',
     ];
 
     protected $casts = [
@@ -59,6 +59,14 @@ class LigaHead extends Model
     public function partidos()
     {
         return $this->hasMany(LigaHeadPartido::class, 'liga_id');
+    }
+
+    /** Formato de grupos de una categoría (campos num_grupos y num_jornadas). */
+    public function configGrupos(?string $categoria = null)
+    {
+        return $this->hasOne(LigaHeadGrupo::class, 'liga_id')
+            ->when($categoria, fn ($q) => $q->where('categoria', $categoria))
+            ->orderBy('id');
     }
 
     /** Parejas que cuentan para el cuadro (confirmadas). */

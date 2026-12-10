@@ -4,6 +4,8 @@ namespace PadelClub\Controllers;
 
 use PadelClub\Models\LigaHead;
 use PadelClub\Models\LigaHeadCategoria;
+use PadelClub\Models\LigaHeadCuadro;
+use PadelClub\Models\LigaHeadGrupo;
 use PadelClub\Models\LigaHeadJornada;
 use PadelClub\Models\LigaHeadPartido;
 use PadelClub\Models\LigaHeadPareja;
@@ -76,17 +78,114 @@ class LigaHeadController
 
         $parejas = $liga->parejas()->with(['jugador1', 'jugador2'])
             ->where('categoria', $categoria)
-            ->whereIn('estado', ['confirmada', 'pendiente'])->orderBy('id')->get()
-            ->map(fn ($p) => $this->formatearPareja($p))->values();
+            ->whereIn('estado', ['confirmada', 'pendiente'])
+            ->orderBy('grupo')->orderBy('id')->get();
+
+        // Los teléfonos solo viajan al jugador en el detalle de sus partidos
+        // (calendario/resultados), nunca en el listado general.
+        $parejasFormateadas = $parejas->map(fn ($p) => $this->formatearPareja($p, false))->values();
+        $grupos = $this->gruposDeCategoria($liga, $categoria);
 
         return $this->successResponse($response, [
             'liga'          => $this->formatearLiga($liga, $userId),
-            'mi_pareja'     => $pareja ? $this->formatearPareja($pareja) : null,
+            'mi_pareja'     => $pareja ? $this->formatearPareja($pareja, false) : null,
             'categoria_actual' => $categoria,
-            'parejas'       => $parejas,
-            'jornadas'      => $this->jornadas($liga, $categoria),
+            'parejas'       => $parejasFormateadas,
+            'grupos'        => $grupos,
+            'jornadas'      => $this->jornadas($liga, $categoria, (int) $userId),
             'clasificacion' => $this->clasificacionConFotos($liga, $categoria),
+            'cuadro'        => $this->cuadro($liga, $categoria),
         ]);
+    }
+
+    /**
+     * Grupos de la categoría: número de grupos y parejas de cada uno, con su
+     * clasificación.
+     */
+    private function gruposDeCategoria(LigaHead $liga, ?string $categoria): array
+    {
+        $config = LigaHeadGrupo::where('liga_id', $liga->id)
+            ->when($categoria, fn ($q) => $q->where('categoria', $categoria))
+            ->orderBy('id')->first();
+        $numGrupos = $config ? max(1, (int) $config->num_grupos) : 1;
+
+        $parejas = $liga->parejasConfirmadas()
+            ->when($categoria, fn ($q) => $q->where('categoria', $categoria))
+            ->with(['jugador1', 'jugador2'])
+            ->orderBy('id')->get();
+
+        $porGrupo = [];
+        for ($g = 1; $g <= $numGrupos; $g++) {
+            $porGrupo[$g] = [];
+        }
+        foreach ($parejas as $pareja) {
+            $g = $pareja->grupo !== null ? (int) $pareja->grupo : 1;
+            $g = max(1, min($numGrupos, $g));
+            $porGrupo[$g][] = $this->formatearPareja($pareja, false);
+        }
+
+        $segmentos = [];
+        for ($g = 1; $g <= $numGrupos; $g++) {
+            $segmentos[] = [
+                'numero'        => $g,
+                'nombre'        => 'Grupo ' . $g,
+                'parejas'       => $porGrupo[$g],
+                'clasificacion' => $this->clasificacionConFotos($liga, $categoria, $g),
+            ];
+        }
+
+        return [
+            'num_grupos'   => $numGrupos,
+            'num_jornadas' => $config ? (int) ($config->num_jornadas ?? 0) : 0,
+            'segmentos'    => $segmentos,
+        ];
+    }
+
+    /** Cuadro clasificatorio publicado (solo el que se ve en la app). */
+    private function cuadro(LigaHead $liga, ?string $categoria): ?array
+    {
+        $config = LigaHeadCuadro::where('liga_id', $liga->id)
+            ->when($categoria, fn ($q) => $q->where('categoria', $categoria))
+            ->orderBy('id')->first();
+
+        if (!$config || !$config->publicado) {
+            return null;
+        }
+
+        $rondas = $config->rondas();
+        $nombres = [];
+        $parejas = $liga->parejas()->with(['jugador1', 'jugador2'])->get();
+        foreach ($parejas as $pareja) {
+            $nombres[(int) $pareja->id] = $this->service->nombrePareja($pareja);
+        }
+
+        $rondasFormateadas = [];
+        foreach ($rondas as $ronda) {
+            $partidos = [];
+            foreach (($ronda['partidos'] ?? []) as $pos => $partido) {
+                $partidos[] = [
+                    'posicion' => $pos,
+                    'pareja_a' => [
+                        'id'     => (int) ($partido['a'] ?? 0),
+                        'nombre' => $nombres[(int) ($partido['a'] ?? 0)] ?? null,
+                    ],
+                    'pareja_b' => [
+                        'id'     => (int) ($partido['b'] ?? 0),
+                        'nombre' => $nombres[(int) ($partido['b'] ?? 0)] ?? null,
+                    ],
+                    'sets'    => $partido['sets'] ?? [],
+                    'ganador' => $partido['ganador'] !== null ? (int) $partido['ganador'] : null,
+                ];
+            }
+            $rondasFormateadas[] = [
+                'nombre'   => $ronda['nombre'] ?? '',
+                'desde'    => $ronda['desde'] ?? '',
+                'hasta'    => $ronda['hasta'] ?? '',
+                'partidos' => $partidos,
+            ];
+        }
+
+        return ['rondas' => $rondasFormateadas];
     }
 
     /** Inscribirse con un compañero. */
@@ -122,16 +221,20 @@ class LigaHeadController
             }
         }
 
-        // Categoría: la de los jugadores, y tiene que jugarse en esta liga.
-        $categoriaLiga = strtolower((string) ($jugador->categoria ?? ''));
+        // Cualquier jugador se puede apuntar a cualquier categoría que se
+        // juegue en esta liga. El nivel (categoría) del jugador pasa a ser el
+        // de la categoría elegida.
         $categorias = $liga->categoriasLista();
-
+        $pedida = strtolower(trim((string) ($data['categoria'] ?? '')));
+        if ($pedida !== '' && in_array($pedida, $categorias, true)) {
+            $categoriaLiga = $pedida;
+        } else {
+            $categoriaLiga = strtolower((string) ($jugador->categoria ?? ''));
+        }
         if ($categoriaLiga === '' || !in_array($categoriaLiga, $categorias, true)) {
-            return $this->errorResponse($response, 'Tu categoría no se juega en esta liga');
+            return $this->errorResponse($response, 'Elige una categoría de esta liga');
         }
-        if (strtolower((string) ($companero->categoria ?? '')) !== $categoriaLiga) {
-            return $this->errorResponse($response, 'Los dos jugadores deben ser de la categoría ' . ucfirst($categoriaLiga));
-        }
+
         if ($liga->genero !== 'mixto') {
             foreach ([$jugador, $companero] as $jug) {
                 if (strtolower((string) ($jug->genero ?? 'mixto')) !== $liga->genero) {
@@ -156,6 +259,14 @@ class LigaHeadController
             'jugador2_id' => $companeroId,
             'estado'      => 'pendiente',
         ]);
+
+        // El nivel del jugador pasa a ser el de la categoría de la liga.
+        foreach ([$jugador, $companero] as $jug) {
+            if (strtolower((string) ($jug->categoria ?? '')) !== $categoriaLiga) {
+                $jug->categoria = $categoriaLiga;
+                $jug->save();
+            }
+        }
 
         return $this->successResponse($response, [
             'message' => 'Inscripción registrada. Se confirmará cuando el club reciba el pago.',
@@ -236,14 +347,16 @@ class LigaHeadController
         return $this->successResponse($response, [
             'liga'      => $this->formatearLiga($liga, $request->getAttribute('user_id')),
             'categoria' => $categoria,
-            'jornadas'  => $this->jornadas($liga, $categoria),
+            'jornadas'  => $this->jornadas($liga, $categoria, (int) $request->getAttribute('user_id')),
+            'cuadro'    => $this->cuadro($liga, $categoria),
+            'grupos'    => $this->gruposDeCategoria($liga, $categoria),
         ]);
     }
 
     /** Añade las fotos de cada pareja a las filas de clasificación. */
-    private function clasificacionConFotos(LigaHead $liga, ?string $categoria = null): array
+    private function clasificacionConFotos(LigaHead $liga, ?string $categoria = null, ?int $grupo = null): array
     {
-        $filas = $this->service->clasificacion($liga, $categoria);
+        $filas = $this->service->clasificacion($liga, $categoria, $grupo);
         $fotos = [];
         $ids = [];
         $parejas = $liga->parejasConfirmadas()
@@ -270,11 +383,13 @@ class LigaHeadController
         }
 
         $categoria = $this->categoriaSolicitada($request, $liga);
+        $grupo = (int) ($request->getQueryParams()['grupo'] ?? 0);
 
         return $this->successResponse($response, [
             'liga'          => $this->formatearLiga($liga, $request->getAttribute('user_id')),
             'categoria'     => $categoria,
-            'clasificacion' => $this->clasificacionConFotos($liga, $categoria),
+            'clasificacion' => $this->clasificacionConFotos($liga, $categoria, $grupo > 0 ? $grupo : null),
+            'grupos'        => $this->gruposDeCategoria($liga, $categoria),
         ]);
     }
 
@@ -325,7 +440,15 @@ class LigaHeadController
             ]);
         }
 
+        // Fecha y hora del partido (opcionales; el club puede cambiarlas).
+        $fecha = trim((string) ($data['fecha'] ?? ''));
+        $hora  = trim((string) ($data['hora'] ?? ''));
+        $fechaOk = preg_match('/^\d{4}-\d{2}-\d{2}$/', $fecha) ? $fecha : null;
+        $horaOk  = preg_match('/^\d{2}:\d{2}(:\d{2})?$/', $hora) ? $hora : null;
+
         $partido->update([
+            'fecha'             => $fechaOk ?: $partido->fecha,
+            'hora'              => $horaOk ?: $partido->hora,
             'estado'            => 'jugado',
             'propuesto_por'     => (int) $userId,
             'propuesto_at'      => date('Y-m-d H:i:s'),
@@ -414,9 +537,11 @@ class LigaHeadController
 
         $categoria = $this->categoriaSolicitada($request, $liga);
 
+        // Cualquier jugador activo puede ser compañero: al apuntarse, su nivel
+        // pasa al de la categoría elegida.
         $sql = User::query()
             ->where('id', '!=', $userId)
-            ->where('categoria', $categoria)
+            ->where('is_active', 1)
             ->whereNotIn('id', $ocupados ?: [0]);
 
         if ($liga->genero !== 'mixto') {
@@ -617,6 +742,78 @@ class LigaHeadController
         ]);
     }
 
+    /** Crea/actualiza los grupos de una categoría (el club lo hace desde el panel). */
+    public function crearGrupos(Request $request, Response $response, $args)
+    {
+        if (!$this->esAdmin($request)) {
+            return $this->errorResponse($response, 'Solo el club puede crear grupos', 403);
+        }
+
+        $liga = LigaHead::find((int) $args['id']);
+        if (!$liga) {
+            return $this->errorResponse($response, 'Liga no encontrada', 404);
+        }
+
+        $data = $request->getParsedBody() ?? [];
+        $categoria = strtolower(trim((string) ($data['categoria'] ?? ''))) ?: ($liga->categoriasLista()[0] ?? $liga->categoria);
+        $numGrupos = max(1, min(8, (int) ($data['num_grupos'] ?? 1)));
+        $numJornadas = isset($data['num_jornadas']) ? max(1, (int) $data['num_jornadas']) : null;
+
+        $config = LigaHeadGrupo::firstOrNew([
+            'liga_id'   => $liga->id,
+            'categoria' => $categoria,
+        ]);
+        $config->num_grupos = $numGrupos;
+        if ($numJornadas !== null) {
+            $config->num_jornadas = $numJornadas;
+        }
+        $config->save();
+
+        // Reparto equilibrado de las parejas confirmadas.
+        $parejas = $liga->parejasConfirmadas()->where('categoria', $categoria)->orderBy('id')->get();
+        $asignadas = [];
+        foreach ($parejas as $pareja) {
+            $candidatos = range(1, $numGrupos);
+            usort($candidatos, fn ($x, $y) => [($asignadas[$x] ?? 0), $x] <=> [($asignadas[$y] ?? 0), $y]);
+            $grupo = $candidatos[0];
+            $asignadas[$grupo] = ($asignadas[$grupo] ?? 0) + 1;
+            $pareja->grupo = $grupo;
+            $pareja->save();
+        }
+
+        return $this->successResponse($response, [
+            'message' => 'Grupos creados',
+            'grupos'  => $this->gruposDeCategoria($liga, $categoria),
+        ]);
+    }
+
+    /** Mueve una pareja de grupo. */
+    public function moverParejaGrupo(Request $request, Response $response, $args)
+    {
+        if (!$this->esAdmin($request)) {
+            return $this->errorResponse($response, 'Solo el club puede mover parejas de grupo', 403);
+        }
+
+        $pareja = LigaHeadPareja::find((int) $args['id']);
+        if (!$pareja) {
+            return $this->errorResponse($response, 'Pareja no encontrada', 404);
+        }
+
+        $data = $request->getParsedBody() ?? [];
+        $grupo = (int) ($data['grupo'] ?? 0);
+        if ($grupo < 1 || $grupo > 8) {
+            return $this->errorResponse($response, 'Grupo no válido');
+        }
+
+        $pareja->grupo = $grupo;
+        $pareja->save();
+
+        return $this->successResponse($response, [
+            'message' => 'Pareja movida al grupo ' . $grupo,
+            'pareja'  => $this->formatearPareja($pareja->fresh()),
+        ]);
+    }
+
     /** Listado de parejas para el club. */
     public function parejas(Request $request, Response $response, $args)
     {
@@ -667,6 +864,7 @@ class LigaHeadController
             'ida_vuelta'        => (bool) $liga->ida_vuelta,
             'jornadas'          => (int) ($liga->jornadas ?? 0),
             'reglamento'        => $liga->reglamento,
+            'reglamento_pdf'    => $this->urlImagen($liga->reglamento_pdf ?? ''),
             'imagen'            => $this->urlImagen($liga->imagen ?? ''),
             'estado'            => $liga->estado,
             'parejas_inscritas' => $ocupadas,
@@ -679,23 +877,24 @@ class LigaHeadController
         ];
     }
 
-    private function formatearPareja(LigaHeadPareja $pareja): array
+    private function formatearPareja(LigaHeadPareja $pareja, bool $conTelefono = false): array
     {
         return [
             'id'         => $pareja->id,
             'liga_id'    => $pareja->liga_id,
             'categoria'  => $pareja->categoria,
+            'grupo'      => $pareja->grupo !== null ? (int) $pareja->grupo : null,
             'nombre'     => $this->service->nombrePareja($pareja->load(['jugador1', 'jugador2'])),
-            'jugador1'   => [
+            'jugador1'   => array_merge([
                 'id'     => $pareja->jugador1_id,
                 'nombre' => $pareja->jugador1->fullName ?? $pareja->jugador1->username ?? '',
                 'foto'   => $this->urlFoto($pareja->jugador1->imagePath ?? ''),
-            ],
-            'jugador2'   => [
+            ], $conTelefono ? ['telefono' => $pareja->jugador1->phone ?? null] : []),
+            'jugador2'   => array_merge([
                 'id'     => $pareja->jugador2_id,
                 'nombre' => $pareja->jugador2->fullName ?? $pareja->jugador2->username ?? '',
                 'foto'   => $this->urlFoto($pareja->jugador2->imagePath ?? ''),
-            ],
+            ], $conTelefono ? ['telefono' => $pareja->jugador2->phone ?? null] : []),
             'fotos'      => [
                 $this->urlFoto($pareja->jugador1->imagePath ?? ''),
                 $this->urlFoto($pareja->jugador2->imagePath ?? ''),
@@ -704,42 +903,54 @@ class LigaHeadController
         ];
     }
 
-    private function jornadas(LigaHead $liga, ?string $categoria = null): array
+    private function jornadas(LigaHead $liga, ?string $categoria = null, ?int $paraJugador = null): array
     {
         $jornadas = $liga->jornadas()
             ->when($categoria, fn ($q) => $q->where('categoria', $categoria))
             ->with(['partidos.sets', 'partidos.parejaA.jugador1', 'partidos.parejaA.jugador2',
             'partidos.parejaB.jugador1', 'partidos.parejaB.jugador2'])->get();
 
-        return $jornadas->map(function (LigaHeadJornada $jornada) {
+        return $jornadas->map(function (LigaHeadJornada $jornada) use ($paraJugador) {
             return [
                 'id'          => $jornada->id,
                 'numero'      => $jornada->numero,
                 'fecha_desde' => $jornada->fecha_desde,
                 'fecha_hasta' => $jornada->fecha_hasta,
-                'partidos'    => $jornada->partidos->map(fn ($p) => $this->formatearPartido($p))->values(),
+                'partidos'    => $jornada->partidos->map(fn ($p) => $this->formatearPartido($p, $paraJugador))->values(),
             ];
         })->values()->all();
     }
 
-    private function formatearPartido(LigaHeadPartido $partido): array
+    /**
+     * Un partido para la app. Si se indica el jugador, las parejas incluyen
+     * los teléfonos (solo se mandan cuando el jugador participa en el partido).
+     */
+    private function formatearPartido(LigaHeadPartido $partido, ?int $paraJugador = null): array
     {
         $partido->load(['parejaA.jugador1', 'parejaA.jugador2', 'parejaB.jugador1', 'parejaB.jugador2', 'sets']);
+
+        $participa = $paraJugador !== null && in_array($paraJugador, [
+            (int) ($partido->parejaA->jugador1_id ?? 0),
+            (int) ($partido->parejaA->jugador2_id ?? 0),
+            (int) ($partido->parejaB->jugador1_id ?? 0),
+            (int) ($partido->parejaB->jugador2_id ?? 0),
+        ], true);
 
         return [
             'id'             => $partido->id,
             'jornada_id'     => $partido->jornada_id,
+            'participa'      => $participa,
             'pareja_a'       => [
                 'id'       => $partido->pareja_a_id,
                 'nombre'   => $this->service->nombrePareja($partido->parejaA),
                 'fotos'    => $this->fotosPareja($partido->parejaA),
-                'jugadores' => $this->jugadoresPareja($partido->parejaA),
+                'jugadores' => $this->jugadoresPareja($partido->parejaA, $participa),
             ],
             'pareja_b'       => [
                 'id'       => $partido->pareja_b_id,
                 'nombre'   => $this->service->nombrePareja($partido->parejaB),
                 'fotos'    => $this->fotosPareja($partido->parejaB),
-                'jugadores' => $this->jugadoresPareja($partido->parejaB),
+                'jugadores' => $this->jugadoresPareja($partido->parejaB, $participa),
             ],
             'fecha'          => $partido->fecha,
             'hora'           => $partido->hora,
@@ -797,7 +1008,7 @@ class LigaHeadController
     }
 
     /** Id, nombre y foto de cada jugador de la pareja. */
-    private function jugadoresPareja($pareja): array
+    private function jugadoresPareja($pareja, bool $conTelefono = false): array
     {
         if (!$pareja) {
             return [];
@@ -816,11 +1027,15 @@ class LigaHeadController
         foreach (['jugador1', 'jugador2'] as $relacion) {
             $user = $pareja->{$relacion};
             if ($user) {
-                $lista[] = [
+                $fila = [
                     'id'     => (int) $user->id,
                     'nombre' => $corto($user),
                     'foto'   => $this->urlFoto($user->imagePath ?? ''),
                 ];
+                if ($conTelefono) {
+                    $fila['telefono'] = $user->phone ?: null;
+                }
+                $lista[] = $fila;
             }
         }
         return $lista;

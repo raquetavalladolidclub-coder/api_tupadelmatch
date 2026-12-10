@@ -9,16 +9,22 @@ use PadelClub\Models\LigaHeadSet;
 
 /**
  * Reglas de la LIGA HEAD: generación del calendario y clasificación.
+ *
+ * Puntuación: la pareja que gana suma 3 puntos y la que pierde 1.
  */
 class LigaHeadService
 {
+    /** Puntos por victoria y por derrota. */
+    public const PUNTOS_VICTORIA = 3;
+    public const PUNTOS_DERROTA = 1;
+
     /**
-     * Genera jornadas y partidos (todos contra todos) para una liga.
+     * Genera jornadas y partidos (todos contra todos) para una categoría.
      *
      * Sistema de rotación: se fija la primera pareja y se rotan las demás,
      * así ningún par se repite y cada pareja descansa una jornada si son impares.
      *
-     * @return array{jornadas:int, partidos:int}
+     * @return array{jornadas:int, partidos:int, categoria:?string}
      */
     public function generarCalendario(LigaHead $liga, ?string $categoria = null): array
     {
@@ -144,13 +150,15 @@ class LigaHeadService
 
     /**
      * Clasificación: solo cuentan los partidos confirmados por el club.
+     * Si se pasa $grupo, solo se tienen en cuenta las parejas de ese grupo.
      *
      * @return array<int, array<string, mixed>>
      */
-    public function clasificacion(LigaHead $liga, ?string $categoria = null): array
+    public function clasificacion(LigaHead $liga, ?string $categoria = null, ?int $grupo = null): array
     {
         $parejas = $liga->parejasConfirmadas()
             ->when($categoria, fn ($q) => $q->where('categoria', $categoria))
+            ->when($grupo !== null, fn ($q) => $q->where('grupo', $grupo))
             ->with(['jugador1', 'jugador2'])
             ->get();
 
@@ -160,6 +168,7 @@ class LigaHeadService
                 'pareja_id' => $pareja->id,
                 'pareja'    => $this->nombrePareja($pareja),
                 'jugadores' => $this->nombresJugadores($pareja),
+                'grupo'     => $pareja->grupo !== null ? (int) $pareja->grupo : null,
                 'pj' => 0, 'pg' => 0, 'pp' => 0,
                 'sf' => 0, 'sc' => 0,
                 'puntos' => 0,
@@ -193,7 +202,6 @@ class LigaHeadService
                     $setsB++;
                 }
             }
-
             $tabla[$a]['pj']++;
             $tabla[$b]['pj']++;
             $tabla[$a]['sf'] += $setsA;
@@ -201,14 +209,17 @@ class LigaHeadService
             $tabla[$b]['sf'] += $setsB;
             $tabla[$b]['sc'] += $setsA;
 
+            // Victoria 3 puntos, derrota 1 punto.
             if ($setsA > $setsB) {
                 $tabla[$a]['pg']++;
-                $tabla[$a]['puntos'] += 3;
+                $tabla[$a]['puntos'] += self::PUNTOS_VICTORIA;
                 $tabla[$b]['pp']++;
+                $tabla[$b]['puntos'] += self::PUNTOS_DERROTA;
             } elseif ($setsB > $setsA) {
                 $tabla[$b]['pg']++;
-                $tabla[$b]['puntos'] += 3;
+                $tabla[$b]['puntos'] += self::PUNTOS_VICTORIA;
                 $tabla[$a]['pp']++;
+                $tabla[$a]['puntos'] += self::PUNTOS_DERROTA;
             }
         }
 
@@ -225,9 +236,14 @@ class LigaHeadService
             return $x['pareja'] <=> $y['pareja'];
         });
 
-        foreach ($filas as $i => &$fila) {
-            $fila['posicion'] = $i + 1;
+        // La posición se cuenta dentro de cada grupo.
+        $posicionGrupo = [];
+        foreach ($filas as &$fila) {
+            $g = $fila['grupo'] ?? 0;
+            $posicionGrupo[$g] = ($posicionGrupo[$g] ?? 0) + 1;
+            $fila['posicion'] = $posicionGrupo[$g];
         }
+        unset($fila);
 
         return $filas;
     }
