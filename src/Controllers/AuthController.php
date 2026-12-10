@@ -124,6 +124,7 @@ class AuthController
                 'apellidos' => $data['apellidos'] ?? "",
                 'password'  => $hashedPassword,
                 'categoria' => !empty($data['categoria']) ? $data['categoria'] : 'promesas',
+                'phone'     => trim((string) ($data['phone'] ?? '')),
                 'codLiga'   => $data['codLiga'] ?? '',
                 'is_active' => true
             ]);
@@ -145,6 +146,7 @@ class AuthController
                     'apellidos'   => $user->apellidos,
                     'categoria'   => $user->categoria,
                     'codLiga'     => $user->codLiga,
+                    'phone'       => $user->phone ?? '',
                     'is_active'   => $user->is_active
                 ]
             ], 201);
