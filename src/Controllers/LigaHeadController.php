@@ -1165,6 +1165,9 @@ class LigaHeadController
             'jornadas'          => (int) ($liga->jornadas ?? 0),
             'reglamento'        => $liga->reglamento,
             'reglamento_pdf'    => $this->urlImagen($liga->reglamento_pdf ?? ''),
+            // La pestaña del cuadro solo se ofrece si está publicado.
+            'tiene_cuadro'      => LigaHeadCuadro::where('liga_id', $liga->id)
+                ->where('publicado', 1)->exists(),
             'imagen'            => $this->urlImagen($liga->imagen ?? ''),
             'estado'            => $liga->estado,
             'parejas_inscritas' => $ocupadas,
