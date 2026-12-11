@@ -16,10 +16,16 @@ class ComunicacionController
 {
     public function index(Request $request, Response $response)
     {
-        $params = $request->getQueryParams();
-        $todas  = filter_var($params['todas'] ?? false, FILTER_VALIDATE_BOOLEAN);
+        $params   = $request->getQueryParams();
+        $todas    = filter_var($params['todas'] ?? false, FILTER_VALIDATE_BOOLEAN);
+        $posicion = trim((string) ($params['posicion'] ?? ''));
 
         $query = Comunicacion::query();
+
+        // Posición: «inicio» (carrusel) o «banner» (publicidad al pie).
+        if (in_array($posicion, ['inicio', 'banner'], true)) {
+            $query->where('posicion', $posicion);
+        }
 
         if (!$todas) {
             $ahora = date('Y-m-d H:i:s');
@@ -70,6 +76,8 @@ class ComunicacionController
             'titulo'       => (string) $c->titulo,
             'texto'        => (string) ($c->texto ?? ''),
             'imagen'       => $imagen !== '' ? $imagen : null,
+            'posicion'     => (string) ($c->posicion ?? 'inicio'),
+            'enlace'       => trim((string) ($c->enlace ?? '')) !== '' ? (string) $c->enlace : null,
             'orden'        => (int) $c->orden,
             'fecha_inicio' => $c->fecha_inicio,
             'fecha_fin'    => $c->fecha_fin,

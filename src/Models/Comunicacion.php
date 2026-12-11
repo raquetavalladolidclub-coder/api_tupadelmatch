@@ -20,6 +20,8 @@ class Comunicacion extends Model
         'titulo',
         'texto',
         'imagen',
+        'posicion',
+        'enlace',
         'activa',
         'orden',
         'fecha_inicio',
