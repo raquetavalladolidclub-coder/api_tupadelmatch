@@ -17,9 +17,9 @@ class LigaHead extends Model
     public $timestamps = true;
 
     protected $fillable = [
-        'nombre', 'genero', 'categoria', 'precio', 'plazas_max', 'plazas_min',
+        'nombre', 'patrocinador', 'genero', 'categoria', 'precio', 'plazas_max', 'plazas_min',
         'inscripcion_desde', 'inscripcion_hasta', 'fecha_inicio', 'ida_vuelta',
-        'jornadas', 'reglamento', 'reglamento_pdf', 'imagen', 'estado', 'creado_por',
+        'jornadas', 'reglamento', 'reglamento_pdf', 'imagen', 'banner_patrocinador', 'estado', 'creado_por',
     ];
 
     protected $casts = [

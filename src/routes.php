@@ -46,6 +46,10 @@ return function (App $app) {
     $app->post('/liga-head/parejas/{id:[0-9]+}/estado', [LigaHeadController::class, 'cambiarEstadoPareja'])->add(new AuthMiddleware());
     $app->post('/liga-head/{id:[0-9]+}/grupos', [LigaHeadController::class, 'crearGrupos'])->add(new AuthMiddleware());
     $app->post('/liga-head/parejas/{id:[0-9]+}/grupo', [LigaHeadController::class, 'moverParejaGrupo'])->add(new AuthMiddleware());
+    // Cuadro clasificatorio: resultado por los jugadores (con validación del rival) y por el club.
+    $app->post('/liga-head/{id:[0-9]+}/cuadro/resultado', [LigaHeadController::class, 'proponerResultadoCuadro'])->add(new AuthMiddleware());
+    $app->post('/liga-head/{id:[0-9]+}/cuadro/validar', [LigaHeadController::class, 'validarResultadoCuadro'])->add(new AuthMiddleware());
+    $app->post('/liga-head/{id:[0-9]+}/cuadro/club', [LigaHeadController::class, 'ponerResultadoCuadroClub'])->add(new AuthMiddleware());
 
     // Ayuda y soporte
     $app->get('/soporte', [SupportController::class, 'info']);

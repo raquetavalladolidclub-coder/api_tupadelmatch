@@ -152,29 +152,36 @@ class LigaHeadController
             return null;
         }
 
-        $rondas = $config->rondas();
+        $rondas = $this->cuadroConValidacion($config);
         $nombres = [];
+        $jugadoresPorPareja = [];
         $parejas = $liga->parejas()->with(['jugador1', 'jugador2'])->get();
         foreach ($parejas as $pareja) {
             $nombres[(int) $pareja->id] = $this->service->nombrePareja($pareja);
+            $jugadoresPorPareja[(int) $pareja->id] = [(int) $pareja->jugador1_id, (int) $pareja->jugador2_id];
         }
 
         $rondasFormateadas = [];
         foreach ($rondas as $ronda) {
             $partidos = [];
             foreach (($ronda['partidos'] ?? []) as $pos => $partido) {
+                $idA = (int) ($partido['a'] ?? 0);
+                $idB = (int) ($partido['b'] ?? 0);
                 $partidos[] = [
                     'posicion' => $pos,
                     'pareja_a' => [
-                        'id'     => (int) ($partido['a'] ?? 0),
-                        'nombre' => $nombres[(int) ($partido['a'] ?? 0)] ?? null,
+                        'id'       => $idA,
+                        'nombre'   => $nombres[$idA] ?? null,
+                        'jugadores' => array_values(array_filter($jugadoresPorPareja[$idA] ?? [])),
                     ],
                     'pareja_b' => [
-                        'id'     => (int) ($partido['b'] ?? 0),
-                        'nombre' => $nombres[(int) ($partido['b'] ?? 0)] ?? null,
+                        'id'       => $idB,
+                        'nombre'   => $nombres[$idB] ?? null,
+                        'jugadores' => array_values(array_filter($jugadoresPorPareja[$idB] ?? [])),
                     ],
-                    'sets'    => $partido['sets'] ?? [],
-                    'ganador' => $partido['ganador'] !== null ? (int) $partido['ganador'] : null,
+                    'sets'      => $partido['sets'] ?? [],
+                    'ganador'   => $partido['ganador'] !== null ? (int) $partido['ganador'] : null,
+                    'validacion' => $partido['validacion'] ?? null,
                 ];
             }
             $rondasFormateadas[] = [
@@ -351,6 +358,37 @@ class LigaHeadController
             'cuadro'    => $this->cuadro($liga, $categoria),
             'grupos'    => $this->gruposDeCategoria($liga, $categoria),
         ]);
+    }
+
+    /**
+     * Cuadro con la validación de cada enfrentamiento. Los resultados
+     * propuestos por los participantes esperan la validación del rival; los
+     * del club valen directamente.
+     */
+    private function cuadroConValidacion(LigaHeadCuadro $config): array
+    {
+        $rondas = $config->rondas();
+        $validacion = json_decode((string) $config->resultado_json, true);
+        if (!is_array($validacion)) {
+            $validacion = [];
+        }
+
+        foreach ($rondas as $r => &$ronda) {
+            foreach (($ronda['partidos'] ?? []) as $p => &$partido) {
+                $estado = $validacion[$r . '-' . $p] ?? null;
+                $partido['validacion'] = $estado;
+                // Un resultado propuesto no cuenta hasta que el rival lo valida.
+                if ($estado && ($estado['estado'] ?? '') === 'propuesto') {
+                    $partido['sets'] = [];
+                    $partido['ganador'] = null;
+                    $partido['estado'] = 'pendiente';
+                }
+            }
+            unset($partido);
+        }
+        unset($ronda);
+
+        return $rondas;
     }
 
     /** Añade las fotos de cada pareja a las filas de clasificación. */
@@ -814,6 +852,263 @@ class LigaHeadController
         ]);
     }
 
+    /** Cuadro publicado o el de la categoría, para el club y la app. */
+    private function cuadroDeCategoria(LigaHead $liga, ?string $categoria): ?LigaHeadCuadro
+    {
+        return LigaHeadCuadro::where('liga_id', $liga->id)
+            ->when($categoria, fn ($q) => $q->where('categoria', $categoria))
+            ->orderBy('id')->first();
+    }
+
+    /** El jugador propone el resultado de un cruce del cuadro. */
+    public function proponerResultadoCuadro(Request $request, Response $response, $args)
+    {
+        $userId = (int) $request->getAttribute('user_id');
+        $data   = $request->getParsedBody() ?? [];
+
+        $liga = LigaHead::find((int) $args['id']);
+        if (!$liga) {
+            return $this->errorResponse($response, 'Liga no encontrada', 404);
+        }
+        $categoria = $this->categoriaSolicitada($request, $liga);
+        $config = $this->cuadroDeCategoria($liga, $categoria);
+        if (!$config) {
+            return $this->errorResponse($response, 'Esta liga todavía no tiene cuadro', 404);
+        }
+
+        $rondas = $config->rondas();
+        $r = (int) ($data['ronda'] ?? -1);
+        $p = (int) ($data['partido'] ?? -1);
+        $cruce = $rondas[$r]['partidos'][$p] ?? null;
+        if (!$cruce || (int) ($cruce['a'] ?? 0) === 0 || (int) ($cruce['b'] ?? 0) === 0) {
+            return $this->errorResponse($response, 'Ese cruce no está completo todavía');
+        }
+
+        // Solo juegan ese cruce los jugadores de sus dos parejas.
+        $jugadores = [];
+        foreach ([$cruce['a'], $cruce['b']] as $parejaId) {
+            $pareja = LigaHeadPareja::find((int) $parejaId);
+            if ($pareja) {
+                $jugadores[] = (int) $pareja->jugador1_id;
+                $jugadores[] = (int) $pareja->jugador2_id;
+            }
+        }
+        if (!in_array($userId, $jugadores, true)) {
+            return $this->errorResponse($response, 'Solo pueden poner el resultado los jugadores del partido', 403);
+        }
+
+        $sets = $data['sets'] ?? null;
+        if (!is_array($sets) || count($sets) === 0 || count($sets) > 3) {
+            return $this->errorResponse($response, 'Manda entre 1 y 3 sets');
+        }
+        $setsLimpios = [];
+        foreach ($sets as $set) {
+            $a = (int) ($set['a'] ?? -1);
+            $b = (int) ($set['b'] ?? -1);
+            if ($a < 0 || $b < 0) {
+                return $this->errorResponse($response, 'Games inválidos');
+            }
+            $setsLimpios[] = [$a, $b];
+        }
+
+        $validacion = json_decode((string) $config->resultado_json, true);
+        if (!is_array($validacion)) {
+            $validacion = [];
+        }
+        $validacion[$r . '-' . $p] = [
+            'estado'        => 'propuesto',
+            'sets'          => $setsLimpios,
+            'propuesto_por' => $userId,
+            'propuesto_at'  => date('Y-m-d H:i:s'),
+            'validado_por'  => null,
+            'validado_at'   => null,
+        ];
+        $config->resultado_json = json_encode($validacion, JSON_UNESCAPED_UNICODE);
+        $config->save();
+
+        return $this->successResponse($response, [
+            'message' => 'Resultado enviado. Falta que lo valide la pareja rival.',
+        ]);
+    }
+
+    /** La pareja rival valida (o rechaza) el resultado del cruce. */
+    public function validarResultadoCuadro(Request $request, Response $response, $args)
+    {
+        $userId = (int) $request->getAttribute('user_id');
+        $data   = $request->getParsedBody() ?? [];
+
+        $liga = LigaHead::find((int) $args['id']);
+        if (!$liga) {
+            return $this->errorResponse($response, 'Liga no encontrada', 404);
+        }
+        $categoria = $this->categoriaSolicitada($request, $liga);
+        $config = $this->cuadroDeCategoria($liga, $categoria);
+        if (!$config) {
+            return $this->errorResponse($response, 'Esta liga todavía no tiene cuadro', 404);
+        }
+
+        $r = (int) ($data['ronda'] ?? -1);
+        $p = (int) ($data['partido'] ?? -1);
+        $rondas = $config->rondas();
+        $cruce = $rondas[$r]['partidos'][$p] ?? null;
+        if (!$cruce) {
+            return $this->errorResponse($response, 'Ese cruce no existe');
+        }
+
+        $jugadoresPorPareja = [];
+        foreach (['a', 'b'] as $lado) {
+            $pareja = LigaHeadPareja::find((int) ($cruce[$lado] ?? 0));
+            if ($pareja) {
+                $jugadoresPorPareja[$lado] = [(int) $pareja->jugador1_id, (int) $pareja->jugador2_id];
+            }
+        }
+        $todos = array_merge($jugadoresPorPareja['a'] ?? [], $jugadoresPorPareja['b'] ?? []);
+        if (!in_array($userId, $todos, true)) {
+            return $this->errorResponse($response, 'Solo pueden validar los jugadores del partido', 403);
+        }
+
+        $validacion = json_decode((string) $config->resultado_json, true);
+        $clave = $r . '-' . $p;
+        $estado = $validacion[$clave] ?? null;
+        if (!$estado || ($estado['estado'] ?? '') !== 'propuesto') {
+            return $this->errorResponse($response, 'No hay ningún resultado pendiente de validar');
+        }
+        if ((int) ($estado['propuesto_por'] ?? 0) === $userId) {
+            return $this->errorResponse($response, 'El resultado lo tiene que validar la pareja rival');
+        }
+        if (in_array($userId, $jugadoresPorPareja['a'] ?? [], true)
+            && in_array((int) ($estado['propuesto_por'] ?? 0), $jugadoresPorPareja['a'] ?? [], true)) {
+            return $this->errorResponse($response, 'El resultado lo tiene que validar la pareja rival');
+        }
+        if (in_array($userId, $jugadoresPorPareja['b'] ?? [], true)
+            && in_array((int) ($estado['propuesto_por'] ?? 0), $jugadoresPorPareja['b'] ?? [], true)) {
+            return $this->errorResponse($response, 'El resultado lo tiene que validar la pareja rival');
+        }
+
+        if (empty($data['aceptar'])) {
+            // Rechazo: se borra la propuesta y se puede volver a poner.
+            unset($validacion[$clave]);
+            $config->resultado_json = json_encode($validacion, JSON_UNESCAPED_UNICODE);
+            $config->save();
+            return $this->successResponse($response, ['message' => 'Resultado rechazado. La otra pareja puede volver a ponerlo.']);
+        }
+
+        $validacion[$clave]['estado'] = 'validado';
+        $validacion[$clave]['validado_por'] = $userId;
+        $validacion[$clave]['validado_at'] = date('Y-m-d H:i:s');
+        $config->resultado_json = json_encode($validacion, JSON_UNESCAPED_UNICODE);
+        $config->save();
+
+        // Pasa el ganador a la ronda siguiente.
+        $ganador = $this->ganadorDeCruce($cruce, $estado['sets'] ?? []);
+        if ($ganador !== null) {
+            $rondas = $this->propagarGanador($rondas, $r, $p, (int) $ganador, $estado['sets'] ?? []);
+            $config->rondas_json = json_encode($rondas, JSON_UNESCAPED_UNICODE);
+            $config->save();
+        }
+
+        return $this->successResponse($response, ['message' => 'Resultado validado. El ganador pasa a la siguiente ronda.']);
+    }
+
+    /** El club mete o cambia un resultado del cuadro sin validación. */
+    public function ponerResultadoCuadroClub(Request $request, Response $response, $args)
+    {
+        if (!$this->esAdmin($request)) {
+            return $this->errorResponse($response, 'Solo el club puede modificar resultados', 403);
+        }
+
+        $liga = LigaHead::find((int) $args['id']);
+        if (!$liga) {
+            return $this->errorResponse($response, 'Liga no encontrada', 404);
+        }
+        $categoria = strtolower(trim((string) ($request->getQueryParams()['categoria'] ?? '')));
+        $categoria = in_array($categoria, $liga->categoriasLista(), true) ? $categoria : ($liga->categoriasLista()[0] ?? $liga->categoria);
+        $config = $this->cuadroDeCategoria($liga, $categoria);
+        if (!$config) {
+            return $this->errorResponse($response, 'Esta liga todavía no tiene cuadro', 404);
+        }
+
+        $data = $request->getParsedBody() ?? [];
+        $r = (int) ($data['ronda'] ?? -1);
+        $p = (int) ($data['partido'] ?? -1);
+        $rondas = $config->rondas();
+        $cruce = $rondas[$r]['partidos'][$p] ?? null;
+        if (!$cruce) {
+            return $this->errorResponse($response, 'Ese cruce no existe');
+        }
+
+        $sets = [];
+        foreach ((array) ($data['sets'] ?? []) as $set) {
+            $sets[] = [(int) ($set['a'] ?? 0), (int) ($set['b'] ?? 0)];
+        }
+        if (!$sets) {
+            return $this->errorResponse($response, 'Manda al menos un set');
+        }
+
+        $ganador = $this->ganadorDeCruce($cruce, $sets);
+        if ($ganador === null) {
+            return $this->errorResponse($response, 'El marcador está empatado: no hay ganador');
+        }
+
+        $validacion = json_decode((string) $config->resultado_json, true);
+        if (!is_array($validacion)) {
+            $validacion = [];
+        }
+        $validacion[$r . '-' . $p] = [
+            'estado'        => 'club',
+            'sets'          => $sets,
+            'propuesto_por' => (int) $request->getAttribute('user_id'),
+            'propuesto_at'  => date('Y-m-d H:i:s'),
+            'validado_por'  => (int) $request->getAttribute('user_id'),
+            'validado_at'   => date('Y-m-d H:i:s'),
+        ];
+
+        $rondas = $this->propagarGanador($rondas, $r, $p, (int) $ganador, $sets);
+        $config->resultado_json = json_encode($validacion, JSON_UNESCAPED_UNICODE);
+        $config->rondas_json = json_encode($rondas, JSON_UNESCAPED_UNICODE);
+        $config->save();
+
+        return $this->successResponse($response, ['message' => 'Resultado del cuadro guardado']);
+    }
+
+    /** Ganador de un cruce por sets (null si empate o faltan parejas). */
+    private function ganadorDeCruce(array $cruce, array $sets): ?int
+    {
+        $a = (int) ($cruce['a'] ?? 0);
+        $b = (int) ($cruce['b'] ?? 0);
+        if ($a === 0 || $b === 0) {
+            return null;
+        }
+        $sa = 0;
+        $sb = 0;
+        foreach ($sets as $set) {
+            if ((int) ($set[0] ?? 0) > (int) ($set[1] ?? 0)) {
+                $sa++;
+            } elseif ((int) ($set[1] ?? 0) > (int) ($set[0] ?? 0)) {
+                $sb++;
+            }
+        }
+        if ($sa === $sb) {
+            return null;
+        }
+        return $sa > $sb ? $a : $b;
+    }
+
+    /** Mete el ganador en la casilla correspondiente de la ronda siguiente. */
+    private function propagarGanador(array $rondas, int $r, int $p, int $ganador, array $sets): array
+    {
+        $rondas[$r]['partidos'][$p]['sets'] = $sets;
+        $rondas[$r]['partidos'][$p]['ganador'] = $ganador;
+        $rondas[$r]['partidos'][$p]['estado'] = 'jugado';
+
+        $siguiente = $r + 1;
+        if (isset($rondas[$siguiente]['partidos'][intdiv($p, 2)])) {
+            $lado = $p % 2 === 0 ? 'a' : 'b';
+            $rondas[$siguiente]['partidos'][intdiv($p, 2)][$lado] = $ganador;
+        }
+        return $rondas;
+    }
+
     /** Listado de parejas para el club. */
     public function parejas(Request $request, Response $response, $args)
     {
@@ -849,9 +1144,14 @@ class LigaHeadController
         $confirmadas = $liga->parejas()->where('estado', 'confirmada')->count();
         $miPareja = $userId ? $liga->parejaDe($userId) : null;
 
+        $patrocinador = trim((string) ($liga->patrocinador ?? ''));
         return [
             'id'                => $liga->id,
             'nombre'            => $liga->nombre,
+            'patrocinador'      => $patrocinador !== '' ? $patrocinador : null,
+            // Nombre tal y como se enseña en la app.
+            'nombre_visible'    => $patrocinador !== '' ? $liga->nombre . ' · ' . $patrocinador : $liga->nombre,
+            'banner_patrocinador' => $this->urlImagen($liga->banner_patrocinador ?? ''),
             'genero'            => $liga->genero,
             'categoria'         => $liga->categoria,
             'categorias'        => $liga->categoriasLista(),
@@ -905,18 +1205,25 @@ class LigaHeadController
 
     private function jornadas(LigaHead $liga, ?string $categoria = null, ?int $paraJugador = null): array
     {
+        // El teléfono de los jugadores se enseña a los inscritos en la liga.
+        $inscrito = $paraJugador !== null && $liga->parejas()
+            ->where('estado', '!=', 'rechazada')
+            ->where(function ($q) use ($paraJugador) {
+                $q->where('jugador1_id', $paraJugador)->orWhere('jugador2_id', $paraJugador);
+            })
+            ->exists();
         $jornadas = $liga->jornadas()
             ->when($categoria, fn ($q) => $q->where('categoria', $categoria))
             ->with(['partidos.sets', 'partidos.parejaA.jugador1', 'partidos.parejaA.jugador2',
             'partidos.parejaB.jugador1', 'partidos.parejaB.jugador2'])->get();
 
-        return $jornadas->map(function (LigaHeadJornada $jornada) use ($paraJugador) {
+        return $jornadas->map(function (LigaHeadJornada $jornada) use ($paraJugador, $inscrito) {
             return [
                 'id'          => $jornada->id,
                 'numero'      => $jornada->numero,
                 'fecha_desde' => $jornada->fecha_desde,
                 'fecha_hasta' => $jornada->fecha_hasta,
-                'partidos'    => $jornada->partidos->map(fn ($p) => $this->formatearPartido($p, $paraJugador))->values(),
+                'partidos'    => $jornada->partidos->map(fn ($p) => $this->formatearPartido($p, $paraJugador, $inscrito))->values(),
             ];
         })->values()->all();
     }
@@ -925,7 +1232,7 @@ class LigaHeadController
      * Un partido para la app. Si se indica el jugador, las parejas incluyen
      * los teléfonos (solo se mandan cuando el jugador participa en el partido).
      */
-    private function formatearPartido(LigaHeadPartido $partido, ?int $paraJugador = null): array
+    private function formatearPartido(LigaHeadPartido $partido, ?int $paraJugador = null, bool $telefonosPublicos = false): array
     {
         $partido->load(['parejaA.jugador1', 'parejaA.jugador2', 'parejaB.jugador1', 'parejaB.jugador2', 'sets']);
 
@@ -936,6 +1243,10 @@ class LigaHeadController
             (int) ($partido->parejaB->jugador2_id ?? 0),
         ], true);
 
+        // Pedido del cliente: el teléfono se manda a todos los inscritos de la
+        // liga (para avisarse y cuadrar el partido).
+        $conTelefono = $participa || $telefonosPublicos;
+
         return [
             'id'             => $partido->id,
             'jornada_id'     => $partido->jornada_id,
@@ -944,13 +1255,13 @@ class LigaHeadController
                 'id'       => $partido->pareja_a_id,
                 'nombre'   => $this->service->nombrePareja($partido->parejaA),
                 'fotos'    => $this->fotosPareja($partido->parejaA),
-                'jugadores' => $this->jugadoresPareja($partido->parejaA, $participa),
+                'jugadores' => $this->jugadoresPareja($partido->parejaA, $conTelefono),
             ],
             'pareja_b'       => [
                 'id'       => $partido->pareja_b_id,
                 'nombre'   => $this->service->nombrePareja($partido->parejaB),
                 'fotos'    => $this->fotosPareja($partido->parejaB),
-                'jugadores' => $this->jugadoresPareja($partido->parejaB, $participa),
+                'jugadores' => $this->jugadoresPareja($partido->parejaB, $conTelefono),
             ],
             'fecha'          => $partido->fecha,
             'hora'           => $partido->hora,

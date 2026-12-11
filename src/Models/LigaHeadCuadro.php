@@ -17,7 +17,7 @@ class LigaHeadCuadro extends Model
 
     public $timestamps = true;
 
-    protected $fillable = ['liga_id', 'categoria', 'num_rondas', 'rondas_json', 'publicado'];
+    protected $fillable = ['liga_id', 'categoria', 'num_rondas', 'rondas_json', 'resultado_json', 'publicado'];
 
     protected $casts = [
         'liga_id'    => 'integer',
