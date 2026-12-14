@@ -1254,6 +1254,9 @@ class LigaHeadController
             'id'             => $partido->id,
             'jornada_id'     => $partido->jornada_id,
             'participa'      => $participa,
+            // Grupo del partido (para poder filtrar por grupo en la app).
+            'grupo'          => $partido->parejaA && $partido->parejaA->grupo !== null
+                ? (int) $partido->parejaA->grupo : null,
             'pareja_a'       => [
                 'id'       => $partido->pareja_a_id,
                 'nombre'   => $this->service->nombrePareja($partido->parejaA),
