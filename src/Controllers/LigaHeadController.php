@@ -229,14 +229,17 @@ class LigaHeadController
         }
 
         // Cualquier jugador se puede apuntar a cualquier categoría que se
-        // juegue en esta liga. El nivel (categoría) del jugador pasa a ser el
-        // de la categoría elegida.
+        // juegue en esta liga. Si el cliente no envía una categoría válida y
+        // la del jugador no se juega en esta liga, se usa la primera de la
+        // liga para no bloquear a jugadores nuevos.
         $categorias = $liga->categoriasLista();
         $pedida = strtolower(trim((string) ($data['categoria'] ?? '')));
         if ($pedida !== '' && in_array($pedida, $categorias, true)) {
             $categoriaLiga = $pedida;
+        } elseif (in_array(strtolower((string) ($jugador->categoria ?? '')), $categorias, true)) {
+            $categoriaLiga = strtolower((string) $jugador->categoria);
         } else {
-            $categoriaLiga = strtolower((string) ($jugador->categoria ?? ''));
+            $categoriaLiga = (string) ($categorias[0] ?? '');
         }
         if ($categoriaLiga === '' || !in_array($categoriaLiga, $categorias, true)) {
             return $this->errorResponse($response, 'Elige una categoría de esta liga');

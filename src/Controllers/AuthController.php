@@ -100,6 +100,14 @@ class AuthController
             return $this->errorResponse($response, 'El email no es válido');
         }
 
+        $telefono = trim((string) ($data['phone'] ?? ''));
+        if ($telefono === '') {
+            return $this->errorResponse($response, 'El teléfono es obligatorio');
+        }
+        if (!preg_match('/^[0-9+\-\s().]{9,20}$/', $telefono)) {
+            return $this->errorResponse($response, 'El teléfono no es válido');
+        }
+
         if (User::where('email', $data['email'])->exists()) {
             return $this->errorResponse($response, 'El email ya está registrado');
         }
@@ -124,7 +132,7 @@ class AuthController
                 'apellidos' => $data['apellidos'] ?? "",
                 'password'  => $hashedPassword,
                 'categoria' => !empty($data['categoria']) ? $data['categoria'] : 'promesas',
-                'phone'     => trim((string) ($data['phone'] ?? '')),
+                'phone'     => $telefono,
                 'codLiga'   => $data['codLiga'] ?? '',
                 'is_active' => true
             ]);
