@@ -1,12 +1,15 @@
 <?php
 /**
- * Recordatorio 24 h: envía el correo del partido que se juega mañana.
+ * Recordatorio del partido: envía el correo una hora antes de que empiece,
+ * una sola vez por partido.
  *
  * Pensado para ejecutarse cada 15 minutos desde Plesk o cron:
  *   php /var/www/vhosts/tupadelmatch.es/api.tupadelmatch.es/cron/recordatorios.php
  *
  * No repite envíos: marca el partido con recordatorio_enviado.
  */
+date_default_timezone_set('Europe/Madrid');
+
 require __DIR__ . '/../vendor/autoload.php';
 $dotenv = Dotenv\Dotenv::createImmutable(__DIR__ . '/..');
 $dotenv->load();
@@ -16,19 +19,27 @@ use PadelClub\Models\Partido;
 use PadelClub\Services\NotificationService;
 
 $servicio = new NotificationService();
-$manana = date('Y-m-d', strtotime('+1 day'));
+$ahora = time();
+$limite = $ahora + 3600;
+$hoy = date('Y-m-d', $ahora);
+$manana = date('Y-m-d', $ahora + 86400);
 
-$partidos = Partido::where('fecha', $manana)
+$partidos = Partido::whereIn('fecha', [$hoy, $manana])
     ->where('recordatorio_enviado', 0)
     ->whereNotIn('estado', ['cancelado', 'finalizado'])
-    ->get();
+    ->get()
+    ->filter(function ($partido) use ($ahora, $limite) {
+        $inicio = strtotime($partido->fecha->format('Y-m-d') . ' ' . $partido->hora);
+        return $inicio >= $ahora && $inicio <= $limite;
+    })
+    ->values();
 
-echo 'Recordatorios para ' . $manana . ': ' . $partidos->count() . " partido(s)\n";
+echo 'Recordatorios (próxima hora, ' . date('d/m/Y H:i', $ahora) . '): ' . $partidos->count() . " partido(s)\n";
 
 foreach ($partidos as $partido) {
     $jugadores = $partido->jugadoresConfirmados()->with('usuario')->get()->pluck('usuario');
     if ($jugadores->isEmpty()) {
-        $partido->update([
+        Partido::where('id', $partido->id)->update([
             'recordatorio_enviado'    => 1,
             'recordatorio_enviado_at' => date('Y-m-d H:i:s'),
         ]);
@@ -38,7 +49,7 @@ foreach ($partidos as $partido) {
 
     $enviados = $servicio->sendMatchReminder($partido, $jugadores);
 
-    $partido->update([
+    Partido::where('id', $partido->id)->update([
         'recordatorio_enviado'    => 1,
         'recordatorio_enviado_at' => date('Y-m-d H:i:s'),
     ]);

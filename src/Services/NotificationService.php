@@ -403,6 +403,7 @@ class NotificationService
             'jugador_eliminado.html'            => 'Un jugador ha cancelado su participación',
             'cancelacion_usuario_confirmacion.html' => '✅ Cancelación confirmada - ' . $this->appName,
             'completoBajaPartido.html'          => '🚨 ¡Plaza disponible en partido completo!',
+            'recordarPartico.html'              => '⏰ Tu partido empieza pronto - ' . $this->appName,
             'recordatorio_24h.html'             => '⏰ Recordatorio: Tu partido de pádel mañana',
             'invitacionPrivada.html'            => '🎯 Invitación a partido privado',
             'reviewPartido.html'                => '🏆 ¿Cómo te fue el partido?',

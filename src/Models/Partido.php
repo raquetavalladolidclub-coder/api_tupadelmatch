@@ -27,7 +27,9 @@ class Partido extends Model
         'precio_individual',
         'precio_pista_completa',
         'codLiga',
-        'creador_id'
+        'creador_id',
+        'recordatorio_enviado',
+        'recordatorio_enviado_at'
     ];
     
     protected $casts = [
